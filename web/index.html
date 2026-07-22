@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0b3d4a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Via" />
+    <meta
+      name="description"
+      content="Personal travel translator — English to Spanish or Hindi, with phrasebook and light practice."
+    />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <link rel="icon" href="/icons/icon-192.png" type="image/png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Outfit:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+    <title>Via — travel words</title>
+  </head>
+  <body>
+    <div class="atmosphere" aria-hidden="true"></div>
+
+    <header class="top">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <p class="brand-name">Via</p>
+          <p class="brand-sub">Travel words, when you need them</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="installHint" title="Add to Home Screen tip" hidden>
+        Install
+      </button>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Main">
+      <button type="button" class="tab is-active" data-tab="translate" role="tab" aria-selected="true">
+        Translate
+      </button>
+      <button type="button" class="tab" data-tab="phrases" role="tab" aria-selected="false">
+        Phrases
+      </button>
+      <button type="button" class="tab" data-tab="learn" role="tab" aria-selected="false">
+        Learn
+      </button>
+    </nav>
+
+    <main>
+      <!-- TRANSLATE -->
+      <section id="panel-translate" class="panel is-active" role="tabpanel">
+        <div class="lang-row" role="group" aria-label="Target language">
+          <button type="button" class="lang-chip is-active" data-target="es">Spanish</button>
+          <button type="button" class="lang-chip" data-target="hi">Hindi</button>
+        </div>
+
+        <label class="field-label" for="sourceInput">English</label>
+        <textarea
+          id="sourceInput"
+          class="source-input"
+          rows="3"
+          maxlength="800"
+          placeholder="Where is the train station?"
+          enterkeyhint="done"
+        ></textarea>
+
+        <div class="action-row">
+          <button type="button" class="btn btn-secondary" id="micBtn" aria-pressed="false">
+            <span class="mic-dot" aria-hidden="true"></span>
+            Hold to talk
+          </button>
+          <button type="button" class="btn btn-primary" id="translateBtn">Translate</button>
+        </div>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+
+        <article class="result" id="result" hidden>
+          <div class="result-head">
+            <h2 class="result-label">Translation</h2>
+            <div class="result-actions">
+              <button type="button" class="icon-btn" id="speakBtn" title="Speak">Speak</button>
+              <button type="button" class="icon-btn" id="saveBtn" title="Save phrase">Save</button>
+            </div>
+          </div>
+          <p class="result-main" id="translationOut"></p>
+          <p class="result-roma" id="romanizationOut" hidden></p>
+          <p class="result-meta" id="glossOut"></p>
+          <p class="result-meta" id="politeOut"></p>
+          <p class="result-tip" id="tipOut"></p>
+        </article>
+      </section>
+
+      <!-- PHRASES -->
+      <section id="panel-phrases" class="panel" role="tabpanel" hidden>
+        <div class="section-head">
+          <h2>Phrasebook</h2>
+          <p>Saved on this phone. Survives weak Wi‑Fi for your top lines.</p>
+        </div>
+        <div class="filter-row" id="categoryFilters"></div>
+        <ul class="phrase-list" id="phraseList"></ul>
+        <p class="empty" id="phraseEmpty" hidden>
+          No saved phrases yet. Translate something useful and tap Save.
+        </p>
+      </section>
+
+      <!-- LEARN -->
+      <section id="panel-learn" class="panel" role="tabpanel" hidden>
+        <div class="section-head">
+          <h2>Daily five</h2>
+          <p>Flip cards from your own travel phrases.</p>
+        </div>
+        <div class="card-stage" id="cardStage">
+          <p class="empty" id="learnEmpty">
+            Save a few phrases first, then come back to practice.
+          </p>
+          <button type="button" class="flashcard" id="flashcard" hidden>
+            <span class="flash-side" id="flashFront"></span>
+            <span class="flash-hint" id="flashHint">Tap to reveal</span>
+          </button>
+          <div class="learn-actions" id="learnActions" hidden>
+            <button type="button" class="btn btn-secondary" id="againBtn">Again</button>
+            <button type="button" class="btn btn-primary" id="nextCardBtn">Got it</button>
+          </div>
+          <p class="status" id="learnStatus"></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <p>Personal use · Free Groq tier · Add to Home Screen in Safari</p>
+    </footer>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

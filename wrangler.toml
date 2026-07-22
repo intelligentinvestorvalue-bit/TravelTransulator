@@ -1,0 +1,13 @@
+name = "via-api"
+main = "worker/index.js"
+compatibility_date = "2026-01-01"
+
+# Serve the PWA from the same Worker (optional one-deploy setup).
+# For Cloudflare Pages + Worker split, deploy `web/` to Pages and point API_BASE there.
+
+[assets]
+directory = "./web"
+binding = "ASSETS"
+
+# Set secret after deploy:
+#   npx wrangler secret put GROQ_API_KEY

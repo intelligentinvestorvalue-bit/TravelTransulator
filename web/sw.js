@@ -1,4 +1,4 @@
-const CACHE = "via-friends-en-es-v1";
+const CACHE = "via-friends-cloud-voice-v1";
 const ASSETS = [
   "/",
   "/index.html",

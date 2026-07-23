@@ -1,13 +1,21 @@
-name = "via-api"
+name = "via-friends"
 main = "worker/index.js"
 compatibility_date = "2026-01-01"
+workers_dev = true
 
-# Serve the PWA from the same Worker (optional one-deploy setup).
-# For Cloudflare Pages + Worker split, deploy `web/` to Pages and point API_BASE there.
-
+# Static PWA + API on one Worker URL (works on cellular anywhere)
 [assets]
 directory = "./web"
 binding = "ASSETS"
 
-# Set secret after deploy:
+# Persistent daily/monthly voice counters (create with: npm run kv:create)
+[[kv_namespaces]]
+binding = "USAGE"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+preview_id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Secrets (do not put in git):
 #   npx wrangler secret put GROQ_API_KEY
+#   npx wrangler secret put FRIENDS_ACCESS_CODE
+# Optional:
+#   npx wrangler secret put API_KILL_SWITCH

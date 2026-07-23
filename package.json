@@ -2,7 +2,7 @@
   "name": "via",
   "version": "1.0.0",
   "private": true,
-  "description": "Personal iPhone travel translator PWA — English → Spanish / Hindi, phrasebook, light learning.",
+  "description": "Friends-only EN↔ES translator PWA on Cloudflare Workers (voice-first).",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/intelligentinvestorvalue-bit/TravelTransulator.git"
@@ -11,7 +11,8 @@
   "scripts": {
     "dev": "node scripts/dev-server.mjs",
     "start": "node scripts/dev-server.mjs",
-    "worker:dev": "npx --yes wrangler@4 dev worker/index.js --local --port 8787",
+    "kv:create": "npx --yes wrangler@4 kv namespace create via-usage",
+    "worker:dev": "npx --yes wrangler@4 dev --local --port 8787",
     "deploy:worker": "npx --yes wrangler@4 deploy"
   },
   "engines": {

@@ -9,6 +9,7 @@ const state = {
   recording: false,
   mediaRecorder: null,
   chunks: [],
+  recordTimer: null,
   thread: loadThread(),
 };
 
@@ -62,7 +63,7 @@ function updateSpeakUi() {
 function updateQuota(remaining) {
   if (!remaining) return;
   $("quotaLine").textContent =
-    `Left today · you ${remaining.ipDay} · shared ${remaining.globalDay} · voice ${remaining.voiceDay}`;
+    `Voice left · today ${remaining.voiceDay} · month ${remaining.voiceMonth} · text ${remaining.textDay}`;
 }
 
 function renderThread() {
@@ -150,9 +151,11 @@ async function refreshHealth() {
     const res = await fetch("/api/health");
     const data = await res.json();
     if (data.killSwitch) setStatus("API paused by kill switch.");
-    if (data.usageToday) {
+    if (data.usage && data.limits) {
+      const u = data.usage;
+      const L = data.limits;
       $("quotaLine").textContent =
-        `Shared today · ${data.usageToday.global} calls · ${data.usageToday.voice} voice (caps enforced)`;
+        `Voice · day ${u.voiceDay}/${L.voicePerDay} · month ${u.voiceMonth}/${L.voicePerMonth}`;
     }
   } catch {
     /* ignore */
@@ -236,7 +239,12 @@ async function startRecording() {
     $("micBtn").classList.add("is-recording");
     $("micBtn").setAttribute("aria-pressed", "true");
     $("micBtn").innerHTML = '<span class="mic-dot" aria-hidden="true"></span> Listening…';
-    setStatus("Hold… release to send");
+    setStatus("Hold… max ~12s — release to send");
+
+    // Auto-stop to stay inside free-tier audio budget
+    state.recordTimer = setTimeout(() => {
+      if (state.recording) stopRecording();
+    }, 12_000);
   } catch (err) {
     setStatus(err.message || "Mic permission denied");
   }
@@ -244,6 +252,10 @@ async function startRecording() {
 
 async function stopRecording() {
   if (!state.recording || !state.mediaRecorder) return;
+  if (state.recordTimer) {
+    clearTimeout(state.recordTimer);
+    state.recordTimer = null;
+  }
   const recorder = state.mediaRecorder;
   const stream = recorder.stream;
 
@@ -266,23 +278,37 @@ async function stopRecording() {
     return;
   }
 
-  setStatus("Transcribing…");
+  setStatus("Voice turn…");
   try {
     const form = new FormData();
     const ext = blob.type.includes("mp4") ? "mp4" : "webm";
     form.append("file", blob, `speech.${ext}`);
     form.append("language", state.speakLang);
-    const res = await fetch("/api/transcribe", {
+    const res = await fetch("/api/voice-turn", {
       method: "POST",
       headers: { "X-Via-Access": state.accessCode },
       body: form,
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Transcribe failed");
-    if (!data.text) throw new Error("Couldn’t hear that — try again");
+    if (!res.ok) throw new Error(data.error || "Voice turn failed");
+    if (!data.source || !data.translation) throw new Error("Couldn’t hear that — try again");
+
     updateQuota(data.remaining);
-    $("sourceInput").value = data.text;
-    await translateText(data.text);
+    $("sourceInput").value = "";
+
+    const item = {
+      id: crypto.randomUUID(),
+      source: data.source,
+      translation: data.translation,
+      sourceLang: data.sourceLang,
+      targetLang: data.targetLang,
+      at: Date.now(),
+    };
+    state.thread.push(item);
+    saveThread();
+    renderThread();
+    setStatus("Done — hand the phone over");
+    speakText(item.translation, item.targetLang);
   } catch (err) {
     setStatus(err.message || "Transcription failed");
   }

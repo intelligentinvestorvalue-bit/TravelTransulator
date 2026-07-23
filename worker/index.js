@@ -1,6 +1,6 @@
 /**
- * Via API — friends-only EN ↔ ES translator
- * Shared access code + hard caps to avoid abuse / accidental burn.
+ * Via API — friends-only EN ↔ ES on Cloudflare Workers
+ * One shared access code · voice-first caps inside Groq free-tier headroom
  */
 
 const CORS_HEADERS = {
@@ -9,34 +9,47 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, X-Via-Access",
 };
 
-/** In-memory counters (reset on process/worker restart — fine for friends-only). */
-const usage = {
-  /** @type {Map<string, { count: number, windowStart: number }>} */
-  ipMinute: new Map(),
-  /** @type {Map<string, { count: number, day: string }>} */
-  ipDay: new Map(),
-  globalDay: { count: 0, day: "" },
-  voiceDay: { count: 0, day: "" },
-};
-
+/**
+ * Voice-first limits (shared by you + friend, one access code).
+ * Sized under Groq free Whisper (~2000 req/day) with a monthly ceiling.
+ * Each voice turn = 1 Whisper + 1 small LLM call.
+ */
 const LIMITS = {
-  maxTextChars: 400,
-  maxAudioBytes: 1_500_000, // ~1.5MB
-  perIpPerMinute: 8,
-  perIpPerDay: 80,
-  globalPerDay: 200,
+  maxTextChars: 280,
+  maxAudioBytes: 400_000, // short hold-to-talk clips
+  maxRecordSeconds: 12,
+  perIpPerMinute: 6,
+  perIpPerDay: 50,
+  /** Shared voice turns / day (Whisper). */
   voicePerDay: 40,
+  /** Shared voice turns / calendar month. */
+  voicePerMonth: 800,
+  /** Text-only translates / day (no mic). */
+  textPerDay: 30,
+  /** All translate+voice ops / day (hard ceiling). */
+  opsPerDay: 100,
 };
 
-function json(data, status = 200, extraHeaders = {}) {
+/** Local/dev memory fallback when KV is not bound. */
+const mem = {
+  ipMinute: new Map(),
+  day: { key: "", voice: 0, text: 0, ops: 0, ips: new Map() },
+  month: { key: "", voice: 0 },
+};
+
+function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "Content-Type": "application/json", ...CORS_HEADERS, ...extraHeaders },
+    headers: { "Content-Type": "application/json", ...CORS_HEADERS },
   });
 }
 
 function dayKey(d = new Date()) {
   return d.toISOString().slice(0, 10);
+}
+
+function monthKey(d = new Date()) {
+  return d.toISOString().slice(0, 7);
 }
 
 function clientIp(request) {
@@ -65,8 +78,7 @@ function checkAccess(request, env) {
     return {
       ok: false,
       status: 503,
-      error:
-        "Friends access not configured. Set a strong FRIENDS_ACCESS_CODE (8+ chars) in .env",
+      error: "Set FRIENDS_ACCESS_CODE (8+ chars) as a Worker secret / .env value.",
     };
   }
   const provided = String(request.headers.get("X-Via-Access") || "").trim();
@@ -82,54 +94,152 @@ function checkKillSwitch(env) {
   return v === "1" || v === "true" || v === "on" || v === "yes";
 }
 
-function bumpCounters(ip, { isVoice }) {
+async function kvGetNum(env, key) {
+  if (!env.USAGE) return null;
+  const raw = await env.USAGE.get(key);
+  if (raw == null) return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+}
+
+async function kvPutNum(env, key, value) {
+  if (!env.USAGE) return;
+  // Expire a bit over a month so keys don't live forever
+  await env.USAGE.put(key, String(value), { expirationTtl: 60 * 60 * 24 * 40 });
+}
+
+function ensureMemBuckets() {
+  const d = dayKey();
+  const m = monthKey();
+  if (mem.day.key !== d) mem.day = { key: d, voice: 0, text: 0, ops: 0, ips: new Map() };
+  if (mem.month.key !== m) mem.month = { key: m, voice: 0 };
+}
+
+/**
+ * @param {"voice"|"text"} kind
+ */
+async function consumeQuota(env, ip, kind) {
   const now = Date.now();
-  const today = dayKey();
+  const d = dayKey();
+  const m = monthKey();
+  ensureMemBuckets();
 
-  // reset global day buckets
-  if (usage.globalDay.day !== today) usage.globalDay = { count: 0, day: today };
-  if (usage.voiceDay.day !== today) usage.voiceDay = { count: 0, day: today };
-
-  // per-IP minute
-  const min = usage.ipMinute.get(ip) || { count: 0, windowStart: now };
+  // Per-IP minute (memory only — anti-spam)
+  const min = mem.ipMinute.get(ip) || { count: 0, windowStart: now };
   if (now - min.windowStart > 60_000) {
     min.count = 0;
     min.windowStart = now;
   }
   min.count += 1;
-  usage.ipMinute.set(ip, min);
-
-  // per-IP day
-  const day = usage.ipDay.get(ip) || { count: 0, day: today };
-  if (day.day !== today) {
-    day.count = 0;
-    day.day = today;
-  }
-  day.count += 1;
-  usage.ipDay.set(ip, day);
-
-  usage.globalDay.count += 1;
-  if (isVoice) usage.voiceDay.count += 1;
-
+  mem.ipMinute.set(ip, min);
   if (min.count > LIMITS.perIpPerMinute) {
-    return { ok: false, error: "Too many requests. Wait a minute.", status: 429 };
+    return { ok: false, status: 429, error: "Too many requests. Wait a minute." };
   }
-  if (day.count > LIMITS.perIpPerDay) {
-    return { ok: false, error: "Daily personal limit reached (friends-only cap).", status: 429 };
+
+  let voiceDay;
+  let textDay;
+  let opsDay;
+  let voiceMonth;
+  let ipDay;
+
+  if (env.USAGE) {
+    voiceDay = await kvGetNum(env, `voice:${d}`);
+    textDay = await kvGetNum(env, `text:${d}`);
+    opsDay = await kvGetNum(env, `ops:${d}`);
+    voiceMonth = await kvGetNum(env, `voice:${m}`);
+    ipDay = await kvGetNum(env, `ip:${d}:${ip}`);
+  } else {
+    voiceDay = mem.day.voice;
+    textDay = mem.day.text;
+    opsDay = mem.day.ops;
+    voiceMonth = mem.month.voice;
+    ipDay = mem.day.ips.get(ip) || 0;
   }
-  if (usage.globalDay.count > LIMITS.globalPerDay) {
-    return { ok: false, error: "Shared daily capacity reached. Try again tomorrow.", status: 429 };
+
+  if (ipDay >= LIMITS.perIpPerDay) {
+    return { ok: false, status: 429, error: "Daily device limit reached." };
   }
-  if (isVoice && usage.voiceDay.count > LIMITS.voicePerDay) {
-    return { ok: false, error: "Shared daily voice limit reached.", status: 429 };
+  if (opsDay >= LIMITS.opsPerDay) {
+    return { ok: false, status: 429, error: "Shared daily capacity reached. Try tomorrow." };
   }
+  if (kind === "voice") {
+    if (voiceDay >= LIMITS.voicePerDay) {
+      return {
+        ok: false,
+        status: 429,
+        error: `Shared daily voice limit (${LIMITS.voicePerDay}) reached.`,
+      };
+    }
+    if (voiceMonth >= LIMITS.voicePerMonth) {
+      return {
+        ok: false,
+        status: 429,
+        error: `Monthly voice budget (${LIMITS.voicePerMonth}) reached — keeps Groq free-tier safe.`,
+      };
+    }
+  } else if (textDay >= LIMITS.textPerDay) {
+    return {
+      ok: false,
+      status: 429,
+      error: `Shared daily text limit (${LIMITS.textPerDay}) reached.`,
+    };
+  }
+
+  // commit
+  ipDay += 1;
+  opsDay += 1;
+  if (kind === "voice") {
+    voiceDay += 1;
+    voiceMonth += 1;
+  } else {
+    textDay += 1;
+  }
+
+  if (env.USAGE) {
+    await Promise.all([
+      kvPutNum(env, `voice:${d}`, voiceDay),
+      kvPutNum(env, `text:${d}`, textDay),
+      kvPutNum(env, `ops:${d}`, opsDay),
+      kvPutNum(env, `voice:${m}`, voiceMonth),
+      kvPutNum(env, `ip:${d}:${ip}`, ipDay),
+    ]);
+  } else {
+    mem.day.voice = voiceDay;
+    mem.day.text = textDay;
+    mem.day.ops = opsDay;
+    mem.day.ips.set(ip, ipDay);
+    mem.month.voice = voiceMonth;
+  }
+
   return {
     ok: true,
     remaining: {
-      ipDay: Math.max(0, LIMITS.perIpPerDay - day.count),
-      globalDay: Math.max(0, LIMITS.globalPerDay - usage.globalDay.count),
-      voiceDay: Math.max(0, LIMITS.voicePerDay - usage.voiceDay.count),
+      voiceDay: Math.max(0, LIMITS.voicePerDay - voiceDay),
+      voiceMonth: Math.max(0, LIMITS.voicePerMonth - voiceMonth),
+      textDay: Math.max(0, LIMITS.textPerDay - textDay),
+      opsDay: Math.max(0, LIMITS.opsPerDay - opsDay),
+      ipDay: Math.max(0, LIMITS.perIpPerDay - ipDay),
     },
+  };
+}
+
+async function readUsageSnapshot(env) {
+  const d = dayKey();
+  const m = monthKey();
+  if (env.USAGE) {
+    return {
+      voiceDay: await kvGetNum(env, `voice:${d}`),
+      textDay: await kvGetNum(env, `text:${d}`),
+      opsDay: await kvGetNum(env, `ops:${d}`),
+      voiceMonth: await kvGetNum(env, `voice:${m}`),
+    };
+  }
+  ensureMemBuckets();
+  return {
+    voiceDay: mem.day.voice,
+    textDay: mem.day.text,
+    opsDay: mem.day.ops,
+    voiceMonth: mem.month.voice,
   };
 }
 
@@ -137,7 +247,6 @@ function normalizePair(sourceLang, targetLang) {
   const s = sourceLang === "es" ? "es" : "en";
   const t = targetLang === "es" ? "es" : "en";
   if (s === t) return null;
-  // only EN↔ES allowed
   if (!((s === "en" && t === "es") || (s === "es" && t === "en"))) return null;
   return { sourceLang: s, targetLang: t };
 }
@@ -154,7 +263,6 @@ User said (${from}):
 Return ONLY valid JSON (no markdown):
 {
   "translation": "natural short conversational translation",
-  "detected": "${sourceLang}",
   "polite": "one polite alternative if useful, else same as translation"
 }
 
@@ -174,7 +282,7 @@ async function translateWithGroq(apiKey, text, sourceLang, targetLang) {
     body: JSON.stringify({
       model: "llama-3.1-8b-instant",
       temperature: 0.2,
-      max_tokens: 300,
+      max_tokens: 220,
       response_format: { type: "json_object" },
       messages: [
         {
@@ -231,24 +339,6 @@ async function transcribeWithGroq(apiKey, audioBlob, language, filename = "audio
   return { text: String(data.text || "").trim(), language };
 }
 
-function gateApi(request, env, { isVoice = false } = {}) {
-  if (checkKillSwitch(env)) {
-    return { ok: false, status: 503, error: "API paused by kill switch." };
-  }
-  const access = checkAccess(request, env);
-  if (!access.ok) return access;
-  if (!hasValidKey(env)) {
-    return {
-      ok: false,
-      status: 500,
-      error: "Missing GROQ_API_KEY on server.",
-    };
-  }
-  const limits = bumpCounters(clientIp(request), { isVoice });
-  if (!limits.ok) return limits;
-  return { ok: true, remaining: limits.remaining };
-}
-
 async function handleRequest(request, env) {
   const url = new URL(request.url);
 
@@ -257,24 +347,22 @@ async function handleRequest(request, env) {
   }
 
   if (url.pathname === "/api/health") {
+    const usage = await readUsageSnapshot(env);
     return json({
       ok: true,
       app: "via",
-      mode: "friends-only",
+      mode: "friends-only-cloud",
       pair: ["en", "es"],
       hasKey: hasValidKey(env),
       accessConfigured: accessConfigured(env),
       killSwitch: checkKillSwitch(env),
+      kvBound: Boolean(env.USAGE),
       limits: LIMITS,
-      usageToday: {
-        global: usage.globalDay.day === dayKey() ? usage.globalDay.count : 0,
-        voice: usage.voiceDay.day === dayKey() ? usage.voiceDay.count : 0,
-      },
+      usage,
     });
   }
 
   if (url.pathname === "/api/unlock" && request.method === "POST") {
-    // Validate access code without spending translation quota heavily
     if (checkKillSwitch(env)) return json({ error: "API paused by kill switch." }, 503);
     if (!accessConfigured(env)) {
       return json({ error: "FRIENDS_ACCESS_CODE not configured on server." }, 503);
@@ -282,11 +370,26 @@ async function handleRequest(request, env) {
     const body = await request.json().catch(() => ({}));
     const code = String(body.code || "").trim();
     if (!code || code !== String(env.FRIENDS_ACCESS_CODE).trim()) {
-      // tiny IP bump to slow guessing
-      bumpCounters(clientIp(request), { isVoice: false });
+      // light IP minute bump only
+      const ip = clientIp(request);
+      const now = Date.now();
+      const min = mem.ipMinute.get(ip) || { count: 0, windowStart: now };
+      if (now - min.windowStart > 60_000) {
+        min.count = 0;
+        min.windowStart = now;
+      }
+      min.count += 2;
+      mem.ipMinute.set(ip, min);
       return json({ error: "Wrong access code." }, 401);
     }
-    return json({ ok: true, pair: ["en", "es"], mode: "friends-only" });
+    const usage = await readUsageSnapshot(env);
+    return json({
+      ok: true,
+      pair: ["en", "es"],
+      mode: "friends-only-cloud",
+      limits: LIMITS,
+      usage,
+    });
   }
 
   if (url.pathname === "/api/translate" && request.method === "POST") {
@@ -304,8 +407,8 @@ async function handleRequest(request, env) {
     if (!pair) return json({ error: "Only English ↔ Spanish is allowed." }, 400);
     if (!hasValidKey(env)) return json({ error: "Missing GROQ_API_KEY on server." }, 500);
 
-    const limits = bumpCounters(clientIp(request), { isVoice: false });
-    if (!limits.ok) return json({ error: limits.error }, limits.status);
+    const quota = await consumeQuota(env, clientIp(request), "text");
+    if (!quota.ok) return json({ error: quota.error }, quota.status);
 
     try {
       const result = await translateWithGroq(
@@ -314,35 +417,61 @@ async function handleRequest(request, env) {
         pair.sourceLang,
         pair.targetLang
       );
-      return json({ ...result, remaining: limits.remaining });
+      return json({ ...result, remaining: quota.remaining });
     } catch (err) {
       return json({ error: err.message || "translate failed" }, 502);
     }
   }
 
-  if (url.pathname === "/api/transcribe" && request.method === "POST") {
-    const gate = gateApi(request, env, { isVoice: true });
-    if (!gate.ok) return json({ error: gate.error }, gate.status);
+  // Preferred path for mic use: one quota unit for whisper+translate
+  if (url.pathname === "/api/voice-turn" && request.method === "POST") {
+    if (checkKillSwitch(env)) return json({ error: "API paused by kill switch." }, 503);
+    const access = checkAccess(request, env);
+    if (!access.ok) return json({ error: access.error }, access.status);
+    if (!hasValidKey(env)) return json({ error: "Missing GROQ_API_KEY on server." }, 500);
 
     try {
       const form = await request.formData();
       const file = form.get("file") || form.get("audio");
       const language = form.get("language") === "es" ? "es" : "en";
+      const targetLang = language === "es" ? "en" : "es";
       if (!file || typeof file === "string") {
         return json({ error: "audio file is required" }, 400);
       }
       if (typeof file.size === "number" && file.size > LIMITS.maxAudioBytes) {
-        return json({ error: "audio too large" }, 400);
+        return json({ error: "audio too large — keep clips under ~12 seconds" }, 400);
       }
-      const result = await transcribeWithGroq(
+
+      const quota = await consumeQuota(env, clientIp(request), "voice");
+      if (!quota.ok) return json({ error: quota.error }, quota.status);
+
+      const heard = await transcribeWithGroq(
         env.GROQ_API_KEY,
         file,
         language,
         file.name || "audio.webm"
       );
-      return json({ ...result, remaining: gate.remaining });
+      if (!heard.text) {
+        return json({ error: "Couldn’t hear that — try again", remaining: quota.remaining }, 400);
+      }
+
+      const translated = await translateWithGroq(
+        env.GROQ_API_KEY,
+        heard.text,
+        language,
+        targetLang
+      );
+
+      return json({
+        source: heard.text,
+        translation: translated.translation,
+        polite: translated.polite,
+        sourceLang: language,
+        targetLang,
+        remaining: quota.remaining,
+      });
     } catch (err) {
-      return json({ error: err.message || "transcribe failed" }, 502);
+      return json({ error: err.message || "voice turn failed" }, 502);
     }
   }
 
@@ -353,7 +482,7 @@ async function handleRequest(request, env) {
   return json(
     {
       error: "not found",
-      paths: ["/api/health", "/api/unlock", "/api/translate", "/api/transcribe"],
+      paths: ["/api/health", "/api/unlock", "/api/translate", "/api/voice-turn"],
     },
     404
   );

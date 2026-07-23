@@ -1,7 +1,7 @@
 {
-  "name": "Via",
+  "name": "Via Friends",
   "short_name": "Via",
-  "description": "Personal travel translator — English to Spanish or Hindi.",
+  "description": "Friends-only English ↔ Spanish conversation translator.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#06262f",

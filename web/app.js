@@ -1,276 +1,95 @@
-const STORAGE_KEY = "via.phrases.v1";
-const TARGET_KEY = "via.target.v1";
-const CATEGORIES = ["Food", "Directions", "Hotel", "Small talk", "Other"];
+const ACCESS_KEY = "via.friends.access.v1";
+const THREAD_KEY = "via.friends.thread.v1";
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  target: localStorage.getItem(TARGET_KEY) || "es",
-  lastResult: null,
+  accessCode: sessionStorage.getItem(ACCESS_KEY) || "",
+  speakLang: "en", // language the current speaker is using
   recording: false,
   mediaRecorder: null,
   chunks: [],
-  learnQueue: [],
-  learnIndex: 0,
-  flipped: false,
+  thread: loadThread(),
 };
 
-function setStatus(msg) {
-  $("status").textContent = msg || "";
-}
-
-function loadPhrases() {
+function loadThread() {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    return JSON.parse(sessionStorage.getItem(THREAD_KEY) || "[]");
   } catch {
     return [];
   }
 }
 
-function savePhrases(list) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+function saveThread() {
+  sessionStorage.setItem(THREAD_KEY, JSON.stringify(state.thread.slice(-40)));
 }
 
-function seedStarterPhrases() {
-  const existing = loadPhrases();
-  if (existing.length) return;
-  const starters = [
-    {
-      id: crypto.randomUUID(),
-      en: "Where is the train station?",
-      translation: "¿Dónde está la estación de tren?",
-      romanization: "",
-      target: "es",
-      category: "Directions",
-      createdAt: Date.now(),
-    },
-    {
-      id: crypto.randomUUID(),
-      en: "How much does this cost?",
-      translation: "यह कितने का है?",
-      romanization: "Yeh kitne ka hai?",
-      target: "hi",
-      category: "Food",
-      createdAt: Date.now(),
-    },
-    {
-      id: crypto.randomUUID(),
-      en: "Do you speak English?",
-      translation: "¿Habla inglés?",
-      romanization: "",
-      target: "es",
-      category: "Small talk",
-      createdAt: Date.now(),
-    },
-    {
-      id: crypto.randomUUID(),
-      en: "I need a doctor.",
-      translation: "मुझे डॉक्टर चाहिए।",
-      romanization: "Mujhe doctor chahiye.",
-      target: "hi",
-      category: "Other",
-      createdAt: Date.now(),
-    },
-    {
-      id: crypto.randomUUID(),
-      en: "The check, please.",
-      translation: "La cuenta, por favor.",
-      romanization: "",
-      target: "es",
-      category: "Food",
-      createdAt: Date.now(),
-    },
-  ];
-  savePhrases(starters);
+function setStatus(msg) {
+  $("status").textContent = msg || "";
 }
 
-function initTabs() {
-  document.querySelectorAll(".tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const name = tab.dataset.tab;
-      document.querySelectorAll(".tab").forEach((t) => {
-        t.classList.toggle("is-active", t === tab);
-        t.setAttribute("aria-selected", t === tab ? "true" : "false");
-      });
-      document.querySelectorAll(".panel").forEach((panel) => {
-        const active = panel.id === `panel-${name}`;
-        panel.hidden = !active;
-        panel.classList.toggle("is-active", active);
-      });
-      if (name === "phrases") renderPhrases();
-      if (name === "learn") startLearn();
-    });
+function setGateStatus(msg) {
+  $("gateStatus").textContent = msg || "";
+}
+
+function apiHeaders(json = false) {
+  const h = { "X-Via-Access": state.accessCode };
+  if (json) h["Content-Type"] = "application/json";
+  return h;
+}
+
+function targetLang() {
+  return state.speakLang === "en" ? "es" : "en";
+}
+
+function showApp(unlocked) {
+  $("gate").hidden = unlocked;
+  $("appShell").hidden = !unlocked;
+}
+
+function updateSpeakUi() {
+  document.querySelectorAll(".side-chip").forEach((chip) => {
+    chip.classList.toggle("is-active", chip.dataset.speak === state.speakLang);
   });
+  const label = state.speakLang === "en" ? "English" : "Spanish";
+  $("inputLabel").textContent = `Speaking ${label}`;
+  $("sourceInput").placeholder =
+    state.speakLang === "en"
+      ? "Type in English…"
+      : "Escribe en español…";
 }
 
-function initLangChips() {
-  document.querySelectorAll(".lang-chip").forEach((chip) => {
-    chip.classList.toggle("is-active", chip.dataset.target === state.target);
-    chip.addEventListener("click", () => {
-      state.target = chip.dataset.target;
-      localStorage.setItem(TARGET_KEY, state.target);
-      document.querySelectorAll(".lang-chip").forEach((c) => {
-        c.classList.toggle("is-active", c.dataset.target === state.target);
-      });
-    });
-  });
+function updateQuota(remaining) {
+  if (!remaining) return;
+  $("quotaLine").textContent =
+    `Left today · you ${remaining.ipDay} · shared ${remaining.globalDay} · voice ${remaining.voiceDay}`;
 }
 
-async function translateText() {
-  const text = $("sourceInput").value.trim();
-  if (!text) {
-    setStatus("Type or dictate something in English first.");
-    return;
-  }
-
-  const btn = $("translateBtn");
-  btn.disabled = true;
-  setStatus("Translating…");
-
-  try {
-    const res = await fetch("/api/translate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, target: state.target }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Translate failed");
-
-    state.lastResult = { en: text, ...data };
-    showResult(state.lastResult);
-    setStatus("Done");
-  } catch (err) {
-    setStatus(err.message || "Something went wrong");
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-function showResult(result) {
-  const box = $("result");
-  box.hidden = false;
-  $("translationOut").textContent = result.translation || "";
-
-  const roma = $("romanizationOut");
-  if (result.romanization) {
-    roma.hidden = false;
-    roma.textContent = result.romanization;
-  } else {
-    roma.hidden = true;
-    roma.textContent = "";
-  }
-
-  $("glossOut").textContent = result.gloss ? `Gloss: ${result.gloss}` : "";
-  $("politeOut").textContent = result.polite ? `Polite: ${result.polite}` : "";
-  $("tipOut").textContent = result.tip ? `Tip: ${result.tip}` : "";
-}
-
-function speakTranslation() {
-  if (!state.lastResult?.translation) return;
-  if (!window.speechSynthesis) {
-    setStatus("Speech not available in this browser.");
-    return;
-  }
-  window.speechSynthesis.cancel();
-  const utter = new SpeechSynthesisUtterance(state.lastResult.translation);
-  utter.lang = state.lastResult.target === "hi" ? "hi-IN" : "es-ES";
-  utter.rate = 0.95;
-  window.speechSynthesis.speak(utter);
-}
-
-function guessCategory(en) {
-  const t = en.toLowerCase();
-  if (/eat|food|menu|water|coffee|bill|check|restaurant|spicy/.test(t)) return "Food";
-  if (/where|left|right|station|bus|taxi|map|street|airport/.test(t)) return "Directions";
-  if (/hotel|room|key|check.?in|reservation|wifi|towel/.test(t)) return "Hotel";
-  if (/hello|thanks|please|sorry|name|speak|help/.test(t)) return "Small talk";
-  return "Other";
-}
-
-function saveCurrentPhrase() {
-  if (!state.lastResult?.translation) {
-    setStatus("Translate something before saving.");
-    return;
-  }
-  const list = loadPhrases();
-  const item = {
-    id: crypto.randomUUID(),
-    en: state.lastResult.en,
-    translation: state.lastResult.translation,
-    romanization: state.lastResult.romanization || "",
-    target: state.lastResult.target || state.target,
-    category: guessCategory(state.lastResult.en),
-    createdAt: Date.now(),
-  };
-  list.unshift(item);
-  savePhrases(list);
-  setStatus("Saved to phrasebook");
-  renderPhrases();
-}
-
-let activeCategory = "All";
-
-function renderCategoryFilters() {
-  const host = $("categoryFilters");
-  const cats = ["All", ...CATEGORIES];
+function renderThread() {
+  const host = $("thread");
+  const empty = $("threadEmpty");
   host.innerHTML = "";
-  cats.forEach((cat) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `lang-chip${cat === activeCategory ? " is-active" : ""}`;
-    btn.textContent = cat;
-    btn.addEventListener("click", () => {
-      activeCategory = cat;
-      renderCategoryFilters();
-      renderPhrases();
-    });
-    host.appendChild(btn);
-  });
-}
+  empty.hidden = state.thread.length > 0;
 
-function renderPhrases() {
-  renderCategoryFilters();
-  const list = loadPhrases().filter(
-    (p) => activeCategory === "All" || p.category === activeCategory
-  );
-  const ul = $("phraseList");
-  const empty = $("phraseEmpty");
-  ul.innerHTML = "";
-  empty.hidden = list.length > 0;
-
-  list.forEach((p) => {
-    const li = document.createElement("li");
-    li.className = "phrase-item";
-    li.innerHTML = `
-      <p class="phrase-en">${escapeHtml(p.en)} · ${p.target === "hi" ? "Hindi" : "Spanish"}</p>
-      <p class="phrase-tr">${escapeHtml(p.translation)}</p>
-      ${p.romanization ? `<p class="phrase-roma">${escapeHtml(p.romanization)}</p>` : ""}
-      <div class="phrase-tools">
+  state.thread.forEach((item) => {
+    const div = document.createElement("div");
+    div.className = `bubble is-${item.sourceLang}`;
+    const from = item.sourceLang === "en" ? "English" : "Spanish";
+    const to = item.targetLang === "en" ? "English" : "Spanish";
+    div.innerHTML = `
+      <p class="bubble-meta">${from} → ${to}</p>
+      <p class="bubble-src">${escapeHtml(item.source)}</p>
+      <p class="bubble-tr">${escapeHtml(item.translation)}</p>
+      <div class="bubble-tools">
         <button type="button" class="icon-btn" data-act="speak">Speak</button>
-        <button type="button" class="icon-btn" data-act="use">Use</button>
-        <button type="button" class="icon-btn" data-act="delete">Delete</button>
       </div>
     `;
-    li.querySelector('[data-act="speak"]').addEventListener("click", () => {
-      if (!window.speechSynthesis) return;
-      window.speechSynthesis.cancel();
-      const u = new SpeechSynthesisUtterance(p.translation);
-      u.lang = p.target === "hi" ? "hi-IN" : "es-ES";
-      window.speechSynthesis.speak(u);
+    div.querySelector('[data-act="speak"]').addEventListener("click", () => {
+      speakText(item.translation, item.targetLang);
     });
-    li.querySelector('[data-act="use"]').addEventListener("click", () => {
-      $("sourceInput").value = p.en;
-      state.target = p.target;
-      localStorage.setItem(TARGET_KEY, state.target);
-      initLangChips();
-      document.querySelector('.tab[data-tab="translate"]').click();
-    });
-    li.querySelector('[data-act="delete"]').addEventListener("click", () => {
-      savePhrases(loadPhrases().filter((x) => x.id !== p.id));
-      renderPhrases();
-    });
-    ul.appendChild(li);
+    host.appendChild(div);
   });
+  host.scrollTop = host.scrollHeight;
 }
 
 function escapeHtml(str) {
@@ -281,82 +100,111 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
-function startLearn() {
-  const phrases = loadPhrases();
-  const empty = $("learnEmpty");
-  const card = $("flashcard");
-  const actions = $("learnActions");
+function speakText(text, lang) {
+  if (!text || !window.speechSynthesis) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang === "es" ? "es-ES" : "en-US";
+  u.rate = 0.95;
+  window.speechSynthesis.speak(u);
+}
 
-  if (!phrases.length) {
-    empty.hidden = false;
-    card.hidden = true;
-    actions.hidden = true;
-    $("learnStatus").textContent = "";
+async function unlock() {
+  const code = $("accessCode").value.trim();
+  if (code.length < 8) {
+    setGateStatus("Code must be at least 8 characters.");
+    return;
+  }
+  $("unlockBtn").disabled = true;
+  setGateStatus("Checking…");
+  try {
+    const res = await fetch("/api/unlock", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Unlock failed");
+    state.accessCode = code;
+    sessionStorage.setItem(ACCESS_KEY, code);
+    showApp(true);
+    setGateStatus("");
+    await refreshHealth();
+  } catch (err) {
+    setGateStatus(err.message || "Could not unlock");
+  } finally {
+    $("unlockBtn").disabled = false;
+  }
+}
+
+function lock() {
+  state.accessCode = "";
+  sessionStorage.removeItem(ACCESS_KEY);
+  $("accessCode").value = "";
+  showApp(false);
+  setGateStatus("Locked.");
+}
+
+async function refreshHealth() {
+  try {
+    const res = await fetch("/api/health");
+    const data = await res.json();
+    if (data.killSwitch) setStatus("API paused by kill switch.");
+    if (data.usageToday) {
+      $("quotaLine").textContent =
+        `Shared today · ${data.usageToday.global} calls · ${data.usageToday.voice} voice (caps enforced)`;
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+async function translateText(sourceOverride) {
+  const text = (sourceOverride ?? $("sourceInput").value).trim();
+  if (!text) {
+    setStatus("Type or dictate something first.");
+    return;
+  }
+  if (!state.accessCode) {
+    showApp(false);
     return;
   }
 
-  empty.hidden = true;
-  card.hidden = false;
-  actions.hidden = false;
+  $("sendBtn").disabled = true;
+  setStatus("Translating…");
+  try {
+    const res = await fetch("/api/translate", {
+      method: "POST",
+      headers: apiHeaders(true),
+      body: JSON.stringify({
+        text,
+        sourceLang: state.speakLang,
+        targetLang: targetLang(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Translate failed");
 
-  state.learnQueue = shuffle(phrases).slice(0, Math.min(5, phrases.length));
-  state.learnIndex = 0;
-  state.flipped = false;
-  showCard();
-}
-
-function shuffle(arr) {
-  const a = [...arr];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
+    const item = {
+      id: crypto.randomUUID(),
+      source: text,
+      translation: data.translation,
+      sourceLang: data.sourceLang,
+      targetLang: data.targetLang,
+      at: Date.now(),
+    };
+    state.thread.push(item);
+    saveThread();
+    renderThread();
+    $("sourceInput").value = "";
+    updateQuota(data.remaining);
+    setStatus("Done — hand the phone over");
+    speakText(item.translation, item.targetLang);
+  } catch (err) {
+    setStatus(err.message || "Something went wrong");
+  } finally {
+    $("sendBtn").disabled = false;
   }
-  return a;
-}
-
-function showCard() {
-  const item = state.learnQueue[state.learnIndex];
-  if (!item) {
-    $("flashFront").textContent = "Nice — session done.";
-    $("flashHint").textContent = "Come back tomorrow with new phrases.";
-    $("learnStatus").textContent = "";
-    return;
-  }
-  state.flipped = false;
-  $("flashcard").classList.remove("is-flipped");
-  $("flashFront").textContent = item.en;
-  $("flashHint").textContent = "Tap to reveal";
-  $("learnStatus").textContent = `Card ${state.learnIndex + 1} of ${state.learnQueue.length}`;
-}
-
-function flipCard() {
-  const item = state.learnQueue[state.learnIndex];
-  if (!item) return;
-  state.flipped = !state.flipped;
-  $("flashcard").classList.toggle("is-flipped", state.flipped);
-  if (state.flipped) {
-    const roma = item.romanization ? `\n${item.romanization}` : "";
-    $("flashFront").textContent = `${item.translation}${roma}`;
-    $("flashHint").textContent = "Spanish/Hindi side";
-  } else {
-    $("flashFront").textContent = item.en;
-    $("flashHint").textContent = "Tap to reveal";
-  }
-}
-
-function nextCard(again = false) {
-  if (again) {
-    const cur = state.learnQueue[state.learnIndex];
-    if (cur) state.learnQueue.push(cur);
-  }
-  state.learnIndex += 1;
-  if (state.learnIndex >= state.learnQueue.length) {
-    $("flashFront").textContent = "Nice — session done.";
-    $("flashHint").textContent = "Add more phrases when you travel.";
-    $("learnStatus").textContent = "Completed today’s five";
-    return;
-  }
-  showCard();
 }
 
 async function ensureMic() {
@@ -388,7 +236,7 @@ async function startRecording() {
     $("micBtn").classList.add("is-recording");
     $("micBtn").setAttribute("aria-pressed", "true");
     $("micBtn").innerHTML = '<span class="mic-dot" aria-hidden="true"></span> Listening…';
-    setStatus("Hold… release to transcribe");
+    setStatus("Hold… release to send");
   } catch (err) {
     setStatus(err.message || "Mic permission denied");
   }
@@ -396,7 +244,6 @@ async function startRecording() {
 
 async function stopRecording() {
   if (!state.recording || !state.mediaRecorder) return;
-
   const recorder = state.mediaRecorder;
   const stream = recorder.stream;
 
@@ -424,13 +271,18 @@ async function stopRecording() {
     const form = new FormData();
     const ext = blob.type.includes("mp4") ? "mp4" : "webm";
     form.append("file", blob, `speech.${ext}`);
-    const res = await fetch("/api/transcribe", { method: "POST", body: form });
+    form.append("language", state.speakLang);
+    const res = await fetch("/api/transcribe", {
+      method: "POST",
+      headers: { "X-Via-Access": state.accessCode },
+      body: form,
+    });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Transcribe failed");
     if (!data.text) throw new Error("Couldn’t hear that — try again");
+    updateQuota(data.remaining);
     $("sourceInput").value = data.text;
-    setStatus("Transcribed — translating…");
-    await translateText();
+    await translateText(data.text);
   } catch (err) {
     setStatus(err.message || "Transcription failed");
   }
@@ -438,7 +290,6 @@ async function stopRecording() {
 
 function bindMic() {
   const btn = $("micBtn");
-  // Pointer events work better for hold-to-talk on iPhone
   btn.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     startRecording();
@@ -452,61 +303,50 @@ function bindMic() {
   btn.addEventListener("pointercancel", end);
 }
 
-function bindCore() {
-  $("translateBtn").addEventListener("click", translateText);
-  $("speakBtn").addEventListener("click", speakTranslation);
-  $("saveBtn").addEventListener("click", saveCurrentPhrase);
-  $("flashcard").addEventListener("click", flipCard);
-  $("againBtn").addEventListener("click", () => nextCard(true));
-  $("nextCardBtn").addEventListener("click", () => nextCard(false));
-
+function bindUi() {
+  document.querySelectorAll(".side-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      state.speakLang = chip.dataset.speak === "es" ? "es" : "en";
+      updateSpeakUi();
+    });
+  });
+  $("unlockBtn").addEventListener("click", unlock);
+  $("accessCode").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") unlock();
+  });
+  $("lockBtn").addEventListener("click", lock);
+  $("sendBtn").addEventListener("click", () => translateText());
   $("sourceInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       translateText();
     }
   });
+  bindMic();
 }
 
-async function checkApi() {
-  try {
-    const res = await fetch("/api/health");
-    const data = await res.json();
-    if (!data.hasKey) {
-      setStatus("Add GROQ_API_KEY to .env (see README)");
+async function boot() {
+  bindUi();
+  updateSpeakUi();
+  renderThread();
+
+  if (state.accessCode) {
+    // Re-validate stored code
+    try {
+      const res = await fetch("/api/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: state.accessCode }),
+      });
+      if (!res.ok) throw new Error("expired");
+      showApp(true);
+      await refreshHealth();
+      return;
+    } catch {
+      lock();
     }
-  } catch {
-    setStatus("API not reachable");
   }
+  showApp(false);
 }
 
-function registerSW() {
-  if (!("serviceWorker" in navigator)) return;
-  window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  });
-}
-
-function showInstallHint() {
-  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const standalone =
-    window.matchMedia("(display-mode: standalone)").matches ||
-    navigator.standalone === true;
-  if (isIos && !standalone) {
-    const btn = $("installHint");
-    btn.hidden = false;
-    btn.addEventListener("click", () => {
-      setStatus("Safari → Share → Add to Home Screen");
-    });
-  }
-}
-
-seedStarterPhrases();
-initTabs();
-initLangChips();
-bindCore();
-bindMic();
-registerSW();
-showInstallHint();
-checkApi();
-renderPhrases();
+boot();

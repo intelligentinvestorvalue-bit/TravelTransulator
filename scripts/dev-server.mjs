@@ -98,7 +98,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith("/api/")) {
       const bodyBuf = await readBody(req);
       const fetchReq = toFetchRequest(req, bodyBuf);
-      const env = { GROQ_API_KEY: process.env.GROQ_API_KEY || "" };
+      const env = {
+        GROQ_API_KEY: process.env.GROQ_API_KEY || "",
+        FRIENDS_ACCESS_CODE: process.env.FRIENDS_ACCESS_CODE || "",
+        API_KILL_SWITCH: process.env.API_KILL_SWITCH || "0",
+      };
       const response = await worker.fetch(fetchReq, env);
       res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
       const buf = Buffer.from(await response.arrayBuffer());
@@ -114,11 +118,20 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(port, () => {
-  console.log(`\n  Via ready → http://localhost:${port}`);
+  const accessOk =
+    (process.env.FRIENDS_ACCESS_CODE || "").trim().length >= 8 &&
+    !/changeme|password|example|friends123/i.test(process.env.FRIENDS_ACCESS_CODE || "");
+  console.log(`\n  Via (friends-only) → http://localhost:${port}`);
   console.log(`  On iPhone (same Wi‑Fi): http://<your-computer-ip>:${port}`);
   console.log(
-    process.env.GROQ_API_KEY
-      ? "  GROQ_API_KEY loaded\n"
-      : "  ⚠  No GROQ_API_KEY — copy .env.example to .env\n"
+    process.env.GROQ_API_KEY?.startsWith("gsk_")
+      ? "  GROQ_API_KEY loaded"
+      : "  ⚠  No GROQ_API_KEY — copy .env.example to .env"
   );
+  console.log(
+    accessOk
+      ? "  FRIENDS_ACCESS_CODE loaded"
+      : "  ⚠  Set a strong FRIENDS_ACCESS_CODE (8+ chars) in .env"
+  );
+  console.log("");
 });

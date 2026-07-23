@@ -1,2 +1,3 @@
-# Copy to .dev.vars for `npm run worker:dev` / Cloudflare deploy secrets
-GROQ_API_KEY=gsk_your_key_here
+GROQ_API_KEY=
+FRIENDS_ACCESS_CODE=
+API_KILL_SWITCH=0
